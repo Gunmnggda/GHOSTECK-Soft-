@@ -20,6 +20,17 @@ function createEmptyStore() {
 function validSessionId(sessionId) {
   return typeof sessionId === "string" && SESSION_ID_PATTERN.test(sessionId);
 }
+function parseBool(value) {
+  if (typeof value === "boolean") return value;
+  if (value === 1 || value === "1") return true;
+  if (value === 0 || value === "0") return false;
+  if (typeof value === "string") {
+    const normalized = value.trim().toLowerCase();
+    if (normalized === "true") return true;
+    if (normalized === "false") return false;
+  }
+  return Boolean(value);
+}
 function loadStore(filePath) {
   try {
     const raw = fs.readFileSync(filePath, "utf8");
@@ -34,8 +45,8 @@ function loadStore(filePath) {
           name: typeof record.name === "string" ? record.name.slice(0, 60) : "GhosteckSoft",
           tokenHash: record.tokenHash,
           createdAt: typeof record.createdAt === "string" ? record.createdAt : (/* @__PURE__ */ new Date()).toISOString(),
-          ownerOnly: Boolean(record.ownerOnly),
-          restricted: Boolean(record.restricted)
+          ownerOnly: parseBool(record.ownerOnly),
+          restricted: parseBool(record.restricted)
         };
       }
     }
@@ -58,11 +69,17 @@ function saveStore(filePath, store2) {
   try {
     fd = fs.openSync(temporaryPath, "w", 384);
     fs.writeFileSync(fd, contents, "utf8");
-    fs.fsyncSync(fd);
+    try {
+      fs.fsyncSync(fd);
+    } catch {
+    }
     fs.closeSync(fd);
     fd = void 0;
     fs.renameSync(temporaryPath, filePath);
-    fs.chmodSync(filePath, 384);
+    try {
+      fs.chmodSync(filePath, 384);
+    } catch {
+    }
   } catch (error) {
     if (fd !== void 0) {
       try {
@@ -74,7 +91,16 @@ function saveStore(filePath, store2) {
       fs.unlinkSync(temporaryPath);
     } catch {
     }
-    throw error;
+    try {
+      fs.writeFileSync(filePath, contents, "utf8");
+      try {
+        fs.chmodSync(filePath, 384);
+      } catch {
+      }
+      return;
+    } catch {
+      throw error;
+    }
   }
 }
 function createSessionCredentials(store2, name) {
@@ -271,6 +297,10 @@ data: ${JSON.stringify(data)}
 
 `;
   for (const res of sseClients) {
+    if (res.destroyed || res.writableEnded) {
+      sseClients.delete(res);
+      continue;
+    }
     try {
       res.write(payload);
     } catch {
@@ -293,6 +323,29 @@ function pruneCache() {
   const now = Date.now();
   for (const [id, e] of viewOnceCache) {
     if (now - e.ts > CACHE_TTL_MS) viewOnceCache.delete(id);
+  }
+  let archiveBuffers = 0;
+  for (const [id, arch] of messageArchive) {
+    if (now - arch.ts > 6 * 60 * 60 * 1e3) {
+      messageArchive.delete(id);
+      continue;
+    }
+    if (arch.buffer) {
+      archiveBuffers++;
+      if (now - arch.ts > 30 * 60 * 1e3 || archiveBuffers > 40) {
+        arch.buffer = null;
+      }
+    }
+  }
+  for (const list of deletedByChat.values()) {
+    for (const item of list) {
+      if (item.buffer && now - item.ts > 2 * 60 * 60 * 1e3) {
+        item.buffer = null;
+      }
+    }
+  }
+  for (const [tok, exp] of adminTokens) {
+    if (!exp || exp < now) adminTokens.delete(tok);
   }
 }
 function storeMessage(msg) {
@@ -552,6 +605,35 @@ function isSenderOwner(msg) {
   const sender = String(msg?.key?.participant || msg?.key?.remoteJid || "").split("@")[0].split(":")[0];
   return Boolean(sender && sender === ownerId);
 }
+function getGreetingByTime() {
+  const tz = process.env.TZ || "Asia/Jakarta";
+  let hour = (/* @__PURE__ */ new Date()).getHours();
+  try {
+    const formatted = new Intl.DateTimeFormat("en-GB", {
+      timeZone: tz,
+      hour: "2-digit",
+      hour12: false
+    }).format(/* @__PURE__ */ new Date());
+    const parsed = parseInt(formatted, 10);
+    if (!Number.isNaN(parsed)) hour = parsed % 24;
+  } catch {
+  }
+  if (hour >= 4 && hour < 11) return "Selamat pagi";
+  if (hour >= 11 && hour < 15) return "Selamat siang";
+  if (hour >= 15 && hour < 18) return "Selamat sore";
+  return "Selamat malam";
+}
+function getDisplayName(msg, origSock) {
+  const push = String(msg?.pushName || "").trim();
+  if (push) return push;
+  if (msg?.key?.fromMe) {
+    const selfName = String(origSock?.user?.name || "").trim();
+    if (selfName) return selfName;
+  }
+  const rawJid = String(msg?.key?.participant || msg?.key?.remoteJid || "").split("@")[0].split(":")[0];
+  if (rawJid && /^\d+$/.test(rawJid)) return rawJid;
+  return "Kak";
+}
 async function handleMessage(sock, msg, source = "notify") {
   const startedAt = Date.now();
   if (!msg || source === "history") return;
@@ -588,6 +670,7 @@ async function handleMessage(sock, msg, source = "notify") {
     pushLog(`[restrict] blokir perintah ${text} di ${chatJid}`);
     return;
   }
+  const userName = getDisplayName(msg, sock);
   if (source === "notify") {
     recordUser(msg);
     const send = sock.sendMessage.bind(sock);
@@ -604,7 +687,14 @@ async function handleMessage(sock, msg, source = "notify") {
     };
   }
   if (text === ".hai") {
-    await sock.sendMessage(chatJid, { text: "GhosteckSoft Siap melayani" }, { quoted: msg });
+    const greeting = getGreetingByTime();
+    const replyText = `${greeting} ${userName}
+GHOSTECKSOFT SIAP MELAYANI
+
+List perintah:
+.rvo
+.pesan`;
+    await sock.sendMessage(chatJid, { text: replyText }, { quoted: msg });
     pushLog("[.hai] respon dikirim");
     return;
   }
@@ -931,20 +1021,26 @@ async function startBot({
     for (const msg of messages || []) {
       storeMessage(msg);
       archiveIncomingMessage(msg);
-      (async () => {
-        try {
-          const id = msg?.key?.id;
-          if (!id || msg.key?.fromMe) return;
-          const arch = messageArchive.get(id);
-          if (!arch?.inner || !arch.mediaType || arch.buffer) return;
-          const data = await downloadInner(sock, msg, arch.inner);
-          if (data?.buffer) {
-            arch.buffer = data.buffer;
-            arch.mimetype = data.mimetype || arch.mimetype;
+      if (type === "notify" && activeSocket === sock) {
+        (async () => {
+          try {
+            const id = msg?.key?.id;
+            if (!id || msg.key?.fromMe) return;
+            const arch = messageArchive.get(id);
+            if (!arch?.inner || !arch.mediaType || arch.buffer) return;
+            if (arch.mediaType !== "image" && arch.mediaType !== "video" && arch.mediaType !== "audio") return;
+            const innerType = getContentType(arch.inner);
+            const rawLen = innerType ? Number(arch.inner[innerType]?.fileLength || 0) : 0;
+            if (rawLen > 8 * 1024 * 1024) return;
+            const data = await downloadInner(sock, msg, arch.inner);
+            if (data?.buffer && data.buffer.length <= 8 * 1024 * 1024) {
+              arch.buffer = data.buffer;
+              arch.mimetype = data.mimetype || arch.mimetype;
+            }
+          } catch {
           }
-        } catch {
-        }
-      })();
+        })();
+      }
       handleMessage(sock, msg, type || "notify").catch((err) => {
         pushLog("[message] " + (err instanceof Error ? err.message : String(err)), "error");
       });
@@ -1242,8 +1338,15 @@ async function main() {
           res.status(404).json({ error: "Belum ada sesi aktif." });
           return;
         }
-        rec.ownerOnly = Boolean(req.body?.enabled);
-        saveStore(SESSION_STORE_FILE, store);
+        const prev = Boolean(rec.ownerOnly);
+        const next = parseBool(req.body?.enabled);
+        rec.ownerOnly = next;
+        try {
+          saveStore(SESSION_STORE_FILE, store);
+        } catch (saveErr) {
+          rec.ownerOnly = prev;
+          throw saveErr;
+        }
         pushLog(`[mode] Owner Only ${rec.ownerOnly ? "diaktifkan" : "dimatikan"}`);
         broadcastSSE("status", buildClientStatus());
         res.json({ success: true, ownerOnly: rec.ownerOnly });
@@ -1283,6 +1386,7 @@ data: ${JSON.stringify({ code: botState.lastPairingCode, phone: botState.phone }
     }
     sseClients.add(res);
     req.on("close", () => sseClients.delete(res));
+    res.on("error", () => sseClients.delete(res));
   });
   app.get("/api/admin/auth-status", (_req, res) => {
     const envPin = getEnvAdminPin();
@@ -1388,17 +1492,37 @@ ${message}`
     }
   });
   app.post("/api/admin/restrict", requireAdminAuth, (req, res) => {
-    const sid = req.body?.sessionId;
-    const restricted = Boolean(req.body?.restricted);
-    if (!validSessionId(sid) || !store.sessions[sid]) {
-      res.status(404).json({ error: "Sesi tidak ditemukan." });
-      return;
+    try {
+      const sid = String(req.body?.sessionId || "").trim();
+      const rawRestricted = req.body?.restricted;
+      if (rawRestricted === void 0 || rawRestricted === null) {
+        res.status(400).json({ error: "Nilai restricted wajib diisi." });
+        return;
+      }
+      const restricted = parseBool(rawRestricted);
+      if (!validSessionId(sid) || !store.sessions[sid]) {
+        res.status(404).json({ error: "Sesi tidak ditemukan." });
+        return;
+      }
+      const previous = Boolean(store.sessions[sid].restricted);
+      store.sessions[sid].restricted = restricted;
+      try {
+        saveStore(SESSION_STORE_FILE, store);
+      } catch (saveErr) {
+        store.sessions[sid].restricted = previous;
+        const msg = saveErr instanceof Error ? saveErr.message : String(saveErr);
+        pushLog("[admin] gagal simpan restrict: " + msg, "error");
+        res.status(500).json({ error: "Gagal menyimpan status pembatasan ke server." });
+        return;
+      }
+      pushLog(`[admin] sesi ${sid} ${restricted ? "dibatasi" : "dibuka kuncinya"}`);
+      broadcastSSE("status", buildClientStatus());
+      res.json({ success: true, sessionId: sid, restricted });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Gagal mengubah status pembatasan.";
+      pushLog("[admin] restrict error: " + msg, "error");
+      res.status(500).json({ error: msg });
     }
-    store.sessions[sid].restricted = restricted;
-    saveStore(SESSION_STORE_FILE, store);
-    pushLog(`[admin] sesi ${sid} ${restricted ? "dibatasi" : "dibuka kuncinya"}`);
-    broadcastSSE("status", buildClientStatus());
-    res.json({ success: true, restricted });
   });
   app.post("/api/admin/emergency-stop", requireAdminAuth, async (_req, res) => {
     const wasActive = Boolean(activeSocket || botState.connected);
@@ -1421,6 +1545,12 @@ ${message}`
     setBotStatus({ registered: false, connected: false, statusText: "Offline", lastError: null });
     pushLog(`[admin] sesi ${sid} dihapus sepenuhnya`);
     res.json({ success: true });
+  });
+  app.use("/api", (err, _req, res, _next) => {
+    const status = Number(err?.status || err?.statusCode || 500);
+    const msg = err?.type === "entity.parse.failed" ? "Format JSON tidak valid." : err instanceof Error ? err.message : "Terjadi kesalahan pada server.";
+    if (res.headersSent) return;
+    res.status(status >= 400 && status < 600 ? status : 500).json({ error: msg });
   });
   app.use("/api", (req, res) => {
     res.status(404).json({ error: "Endpoint tidak ditemukan", path: req.path });

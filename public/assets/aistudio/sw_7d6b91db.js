@@ -9,8 +9,12 @@ self.addEventListener('activate', (e) => {
 });
 
 self.addEventListener('fetch', (e) => {
-  // Biarkan fetch berjalan normal (online), jika offline tampilkan pesan
+  const req = e.request;
+  if (req.method !== 'GET') return;
+  const url = new URL(req.url);
+  if (url.pathname.startsWith('/api/') || /\.(mp4|mp3|webm|ogg|wav)$/i.test(url.pathname)) return;
+  if (req.mode !== 'navigate') return;
   e.respondWith(
-    fetch(e.request).catch(() => new Response('Anda sedang offline', { status: 503 }))
+    fetch(req).catch(() => new Response('Anda sedang offline', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } }))
   );
 });
