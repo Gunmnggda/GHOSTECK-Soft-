@@ -1,0 +1,18 @@
+CARA PASANG DI WISPBYTE
+
+0. Matikan server. Di File Manager HAPUS file lama: Server.js, index.html,
+   folder auth, dan session-store.json.
+   Di WhatsApp: Perangkat tertaut > keluarkan perangkat bot yang lama.
+1. Upload ghosteck-wispbyte.zip ke /home/container lalu Unarchive.
+   Pastikan server.js, package.json, .env, dan folder dist/ langsung di /home/container.
+2. Di tab Startup, ubah file utama menjadi: server.js  (huruf kecil semua)
+   Pakai Node.js 20.19 ke atas (disarankan 22).
+3. Start. Kalau library tidak terpasang otomatis, jalankan: npm install
+4. Buka alamat website (IP:port dari panel), buat sesi, masukkan PIN dari file .env,
+   lalu tautkan WhatsApp dengan kode pairing atau QR.
+
+PENTING
+- Jangan bagikan file .env.
+- Kalau alamatnya masih http:// (bukan https), PIN terkirim tanpa enkripsi.
+  Jangan buka lewat WiFi umum.
+- stats.json berisi jumlah pengguna dan waktu balas. Jangan dihapus kalau tidak ingin mulai dari 0.

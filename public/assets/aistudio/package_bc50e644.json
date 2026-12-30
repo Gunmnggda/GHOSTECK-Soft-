@@ -1,0 +1,15 @@
+{
+  "name": "ghostecksoft-bot",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": ">=20.19" },
+  "dependencies": {
+    "@aldy11/baileys": "^2.1.2",
+    "dotenv": "^17.2.3",
+    "express": "^4.21.2",
+    "pino": "^9.5.0"
+  }
+}
