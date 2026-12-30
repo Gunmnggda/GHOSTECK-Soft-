@@ -1,6 +1,6 @@
 {
-  "name": "",
-  "description": "",
+  "name": "GhosteckSoft Bot Dashboard",
+  "description": "Dashboard otomasi WhatsApp GhosteckSoft dengan View-Once Saver (.rvo), arsip pesan terhapus (.pesan), pairing QR/kode, dan panel admin.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

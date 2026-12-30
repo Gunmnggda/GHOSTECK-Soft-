@@ -4,5 +4,9 @@ dist/
 coverage/
 .DS_Store
 *.log
+*.tmp
 .env*
 !.env.example
+auth/
+session-store.json
+stats.json
